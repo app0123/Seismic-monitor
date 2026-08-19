@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="zh-TW" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>即時地震 P-Alert / TREM / CWA 高頻監測網</title>
+  
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- Leaflet.markercluster (性能優化) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+
+  <style>
+    ::-webkit-scrollbar { width: 4px; height: 4px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+
+    .glass-panel {
+      background: rgba(15, 23, 42, 0.85);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .shindo-0 { background-color: #3b82f6; color: white; }
+    .shindo-1 { background-color: #06b6d4; color: white; }
+    .shindo-2 { background-color: #10b981; color: white; }
+    .shindo-3 { background-color: #eab308; color: black; }
+    .shindo-4 { background-color: #f97316; color: white; }
+    .shindo-5L { background-color: #ef4444; color: white; }
+    .shindo-5H { background-color: #dc2626; color: white; }
+    .shindo-6L { background-color: #b91c1c; color: white; }
+    .shindo-6H { background-color: #991b1b; color: white; }
+    .shindo-7 { background-color: #a855f7; color: white; }
+
+    .intensity-badge {
+      display: inline-block;
+      padding: 0 6px;
+      border-radius: 10px;
+      font-weight: 700;
+      font-size: 0.65rem;
+      line-height: 1.6;
+      min-width: 24px;
+      text-align: center;
+      color: #fff;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans antialiased h-screen overflow-hidden flex flex-col selection:bg-cyan-500 selection:text-slate-900">
+
+  <!-- Header -->
+  <header class="border-b border-slate-800 bg-slate-900/90 flex-shrink-0 z-50 backdrop-blur-md">
+    <div class="max-w-[1920px] mx-auto px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <div class="p-2 bg-red-500/10 border border-red-500/30 rounded-lg text-red-500 animate-pulse">
+          <i class="fa-solid fa-wave-square text-xl"></i>
+        </div>
+        <div>
+          <h1 class="text-base font-bold tracking-wide text-white flex items-center gap-2">
+            台灣地震即時高頻監測系統
+            <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-500/40 text-cyan-400">P-Alert / TREM (i-only) / CWA</span>
+          </h1>
+          <p class="text-[10px] text-slate-400">0.5s SSE 實時動態串流 · 全測站聚合地圖</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2.5 text-xs font-mono">
+        <div class="glass-panel px-2.5 py-1 rounded-lg flex items-center gap-1.5">
+          <span class="text-slate-400 text-[11px]">頻率:</span>
+          <span id="hz-indicator" class="text-cyan-400 font-bold text-[11px]">0.0 Hz</span>
+        </div>
+        <div class="glass-panel px-2.5 py-1 rounded-lg flex items-center gap-1.5">
+          <span class="text-slate-400 text-[11px]">狀態:</span>
+          <span id="conn-status-badge" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400 font-sans text-[11px]">
+            <span class="w-1.5 h-1.5 rounded-full bg-slate-500"></span> 未連線
+          </span>
+        </div>
+        <div class="glass-panel px-2.5 py-1 rounded-lg flex items-center gap-1.5 hidden md:flex">
+          <span class="text-slate-400 text-[11px]">最後更新:</span>
+          <span id="last-update-time" class="text-slate-200 text-[11px]">--:--:--</span>
+        </div>
+        <button id="btn-toggle-audio" onclick="toggleAudio()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition flex items-center gap-1.5 text-xs">
+          <i id="audio-icon" class="fa-solid fa-volume-xmark text-slate-400"></i>
+          <span id="audio-text">警報: 關</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- SSE Connection Bar -->
+  <section class="bg-slate-900/80 border-b border-slate-800/80 py-1.5 px-3 flex-shrink-0">
+    <div class="max-w-[1920px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2">
+      <div class="flex-1 w-full flex items-center gap-2">
+        <label class="text-xs text-slate-300 font-medium whitespace-nowrap flex items-center gap-1">
+          <i class="fa-solid fa-plug text-cyan-400"></i> SSE 網址:
+        </label>
+        <input type="text" id="sse-url-input" 
+          placeholder="http://127.0.0.1:8000/stream" 
+          value="http://127.0.0.1:8000/stream"
+          class="flex-1 bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-lg px-2.5 py-1 text-xs text-slate-100 placeholder-slate-500 font-mono focus:outline-none transition" />
+        <button id="btn-connect" onclick="toggleConnection()" class="px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold shadow-md shadow-cyan-600/20 transition flex items-center gap-1 whitespace-nowrap">
+          <i class="fa-solid fa-bolt"></i> 啟動連線
+        </button>
+      </div>
+      <div class="hidden lg:flex items-center gap-2 text-xs">
+        <span class="text-slate-400 text-[11px]">快速帶入:</span>
+        <button onclick="setQuickUrl('http://127.0.0.1:8000/stream')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] transition">
+          Localhost (/stream)
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-[1920px] w-full mx-auto p-2.5 grid grid-cols-1 lg:grid-cols-12 gap-2.5 overflow-hidden min-h-0">
+
+    <!-- Left Column: Map + Waveform -->
+    <div class="lg:col-span-8 flex flex-col gap-2 h-full overflow-hidden min-h-0">
+      <!-- Source Timestamps -->
+      <div class="glass-panel rounded-xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono flex-shrink-0">
+        <div class="flex items-center gap-1.5">
+          <i class="fa-solid fa-clock-rotate-left text-cyan-400"></i>
+          <span class="text-slate-300 font-bold font-sans">數據源時間:</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <div class="flex items-center gap-1"><span class="px-1 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-semibold text-[10px]">Palert</span><span id="src-time-palert" class="text-slate-200">--:--:--</span></div>
+          <div class="flex items-center gap-1"><span class="px-1 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-semibold text-[10px]">TREM (i)</span><span id="src-time-trem" class="text-slate-200">--:--:--</span></div>
+          <div class="flex items-center gap-1"><span class="px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-semibold text-[10px]">CWA</span><span id="src-time-cwa" class="text-slate-200">--:--:--</span></div>
+        </div>
+      </div>
+
+      <!-- Metric Cards -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-shrink-0">
+        <div class="glass-panel rounded-xl p-2 border-l-4 border-l-red-500">
+          <div class="text-[10px] text-slate-400 font-medium">全台最大 PGA 測站</div>
+          <div class="flex items-baseline justify-between mt-0.5">
+            <span id="metric-max-pga-loc" class="text-sm font-bold text-white truncate max-w-[100px]">未載入</span>
+            <span id="metric-max-pga-val" class="text-lg font-mono font-extrabold text-red-400">0.00</span>
+          </div>
+          <div class="text-[9px] text-slate-500 flex justify-between">
+            <span id="metric-max-pga-code">---</span>
+            <span>gal</span>
+          </div>
+        </div>
+        <div class="glass-panel rounded-xl p-2 border-l-4 border-l-yellow-500">
+          <div class="text-[10px] text-slate-400 font-medium">最高計測震度</div>
+          <div class="flex items-center justify-between mt-0.5">
+            <span id="metric-max-shindo" class="px-2 py-0.5 rounded text-xs font-black shindo-0">0 級</span>
+            <span id="metric-max-shindo-desc" class="text-[11px] text-slate-400">無感</span>
+          </div>
+          <div class="text-[9px] text-slate-500 mt-0.5">依氣象署分級</div>
+        </div>
+        <div class="glass-panel rounded-xl p-2 border-l-4 border-l-cyan-500">
+          <div class="text-[10px] text-slate-400 font-medium">匹配/連線測站數</div>
+          <div class="flex items-baseline justify-between mt-0.5">
+            <span id="metric-active-stations" class="text-lg font-mono font-bold text-cyan-400">0</span>
+            <span class="text-[10px] text-slate-400">站</span>
+          </div>
+          <div class="text-[9px] text-slate-500 truncate" id="metric-network-breakdown">Palert: 0/0 | TREM: 0/0</div>
+        </div>
+        <div class="glass-panel rounded-xl p-2 border-l-4 border-l-emerald-500">
+          <div class="text-[10px] text-slate-400 font-medium">有感/微震測站數</div>
+          <div class="flex items-baseline justify-between mt-0.5">
+            <span id="metric-triggered-count" class="text-lg font-mono font-bold text-emerald-400">0</span>
+            <span class="text-[10px] text-slate-400">站</span>
+          </div>
+          <div class="text-[9px] text-slate-500">PGA ≥ 0.8 gal</div>
+        </div>
+      </div>
+
+      <!-- Map with Cluster -->
+      <div class="glass-panel rounded-2xl p-1 relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div class="absolute top-2 left-2 right-2 z-[1000] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+          <div class="pointer-events-auto bg-slate-900/90 border border-slate-700/80 rounded-lg px-2.5 py-1 backdrop-blur-md flex items-center gap-2 text-xs shadow-xl">
+            <i class="fa-solid fa-magnifying-glass text-slate-400 text-[11px]"></i>
+            <input type="text" id="map-search-input" oninput="filterStations()" 
+              placeholder="搜尋測站/區域" 
+              class="bg-transparent border-none focus:outline-none text-slate-200 placeholder-slate-500 text-[11px] w-32 sm:w-40" />
+          </div>
+          <div class="pointer-events-auto bg-slate-900/90 border border-slate-700/80 rounded-lg px-2 py-1 backdrop-blur-md flex items-center gap-2 text-[11px] shadow-xl">
+            <label class="flex items-center gap-1 text-slate-300 cursor-pointer">
+              <input type="checkbox" id="chk-only-active" onchange="updateMapMarkers()" class="accent-cyan-500 rounded">
+              <span>僅有感站</span>
+            </label>
+            <div class="h-3 w-[1px] bg-slate-700"></div>
+            <button onclick="resetMapView()" class="text-slate-300 hover:text-cyan-400 transition"><i class="fa-solid fa-rotate-left mr-1"></i>重置</button>
+          </div>
+        </div>
+        <div id="map" class="w-full h-full min-h-[220px] rounded-xl z-10 bg-slate-950"></div>
+        <!-- Legend -->
+        <div class="absolute bottom-2 left-2 right-2 z-[1000] pointer-events-none">
+          <div class="pointer-events-auto max-w-lg mx-auto bg-slate-900/90 border border-slate-700/80 rounded-lg p-1.5 backdrop-blur-md shadow-2xl">
+            <div class="grid grid-cols-10 gap-0.5 text-[9px] font-bold text-center">
+              <div class="shindo-0 rounded py-0.5">0</div><div class="shindo-1 rounded py-0.5">1</div>
+              <div class="shindo-2 rounded py-0.5">2</div><div class="shindo-3 rounded py-0.5">3</div>
+              <div class="shindo-4 rounded py-0.5">4</div><div class="shindo-5L rounded py-0.5">5-</div>
+              <div class="shindo-5H rounded py-0.5">5+</div><div class="shindo-6L rounded py-0.5">6-</div>
+              <div class="shindo-6H rounded py-0.5">6+</div><div class="shindo-7 rounded py-0.5">7</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Waveform Chart -->
+      <div class="glass-panel rounded-xl p-2 flex flex-col gap-1 flex-shrink-0 h-28">
+        <div class="flex items-center justify-between text-xs">
+          <div class="flex items-center gap-1.5"><i class="fa-solid fa-chart-line text-cyan-400"></i><span class="font-bold text-slate-200">全台最高 PGA 即時波動 (60s)</span></div>
+          <span class="text-[10px] font-mono text-slate-400">單位: gal</span>
+        </div>
+        <div class="flex-1 w-full relative"><canvas id="pgaChart"></canvas></div>
+      </div>
+    </div>
+
+    <!-- Right Panel: Complete Data Display -->
+    <div class="lg:col-span-4 flex flex-col gap-2 h-full overflow-hidden min-h-0">
+      <!-- Scrollable Info Cards -->
+      <div class="flex-1 overflow-y-auto pr-1 space-y-2" style="scrollbar-width: thin;">
+
+        <!-- CWA Earthquake Reports -->
+        <div class="glass-panel rounded-xl p-3 border-l-4 border-l-amber-500">
+          <div class="flex items-center justify-between pb-1.5 border-b border-slate-800">
+            <div class="flex items-center gap-2">
+              <div class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></div>
+              <h3 class="text-xs font-bold text-amber-300 uppercase tracking-wide flex items-center gap-1">
+                <i class="fa-solid fa-bullhorn text-amber-400"></i> CWA 地震報告
+              </h3>
+            </div>
+            <span id="cwa-report-badge" class="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono border border-amber-500/30">監測中</span>
+          </div>
+          <div id="cwa-reports" class="pt-2 text-xs space-y-2 max-h-36 overflow-y-auto">
+            <div class="text-slate-500 text-[10px] italic">等候 CWA 報告...</div>
+          </div>
+        </div>
+
+        <!-- Epicenter Parameters -->
+        <div class="glass-panel rounded-xl p-3 border-l-4 border-l-cyan-400">
+          <h3 class="text-xs font-bold text-cyan-300 uppercase tracking-wide flex items-center gap-1 mb-1"><i class="fa-solid fa-location-dot"></i> 震央參數</h3>
+          <div class="grid grid-cols-2 gap-1 text-xs">
+            <div><span class="text-slate-400">經度</span> <span id="epi-lon" class="font-mono text-slate-200 float-right">--</span></div>
+            <div><span class="text-slate-400">緯度</span> <span id="epi-lat" class="font-mono text-slate-200 float-right">--</span></div>
+            <div><span class="text-slate-400">深度</span> <span id="epi-depth" class="font-mono text-slate-200 float-right">-- km</span></div>
+            <div><span class="text-slate-400">規模 (ML)</span> <span id="epi-mag" class="font-mono text-amber-400 font-bold float-right">--</span></div>
+            <div class="col-span-2"><span class="text-slate-400">發震時間</span> <span id="epi-origin" class="font-mono text-slate-200 float-right">--</span></div>
+            <div class="col-span-2"><span class="text-slate-400">定位測站數</span> <span id="epi-stations" class="font-mono text-slate-200 float-right">--</span></div>
+          </div>
+        </div>
+
+        <!-- Wavefront & Blind Zone -->
+        <div class="glass-panel rounded-xl p-3 border-l-4 border-l-purple-400">
+          <h3 class="text-xs font-bold text-purple-300 uppercase tracking-wide flex items-center gap-1 mb-1"><i class="fa-solid fa-circle-radiation"></i> 波前 / 盲區</h3>
+          <div class="grid grid-cols-3 gap-1 text-xs">
+            <div><span class="text-slate-400">P 波半徑</span><br><span id="wf-p" class="font-mono text-cyan-300 font-bold">-- km</span></div>
+            <div><span class="text-slate-400">S 波半徑</span><br><span id="wf-s" class="font-mono text-yellow-300 font-bold">-- km</span></div>
+            <div><span class="text-slate-400">盲區</span><br><span id="wf-blind" class="font-mono text-red-300 font-bold">-- km</span></div>
+          </div>
+        </div>
+
+        <!-- County Max Intensity -->
+        <div class="glass-panel rounded-xl p-3 border-l-4 border-l-emerald-400">
+          <h3 class="text-xs font-bold text-emerald-300 uppercase tracking-wide flex items-center gap-1 mb-1"><i class="fa-solid fa-table"></i> 縣市最大震度</h3>
+          <div class="max-h-28 overflow-y-auto">
+            <table class="mini-table w-full text-xs">
+              <thead><tr class="text-slate-400"><th class="text-left">縣市</th><th class="text-left">震度</th><th class="text-left">測站</th></tr></thead>
+              <tbody id="county-max-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- County Forecast -->
+        <div class="glass-panel rounded-xl p-3 border-l-4 border-l-indigo-400">
+          <h3 class="text-xs font-bold text-indigo-300 uppercase tracking-wide flex items-center gap-1 mb-1"><i class="fa-solid fa-cloud-sun"></i> 縣市震度預報</h3>
+          <div class="max-h-28 overflow-y-auto">
+            <table class="mini-table w-full text-xs">
+              <thead><tr class="text-slate-400"><th class="text-left">縣市</th><th class="text-left">預估震度</th><th class="text-left">PGA (gal)</th><th class="text-left">距離 (km)</th></tr></thead>
+              <tbody id="county-forecast-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Triggered / Watching Stations -->
+        <div class="glass-panel rounded-xl p-3 border-l-4 border-l-rose-400">
+          <h3 class="text-xs font-bold text-rose-300 uppercase tracking-wide flex items-center gap-1 mb-1"><i class="fa-solid fa-bell"></i> 觸發 / 觀察測站</h3>
+          <div class="max-h-28 overflow-y-auto">
+            <table class="mini-table w-full text-xs">
+              <thead><tr class="text-slate-400"><th class="text-left">測站</th><th class="text-left">震度</th><th class="text-left">來源</th><th class="text-left">狀態</th></tr></thead>
+              <tbody id="triggered-station-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- P/S Arrivals -->
+        <div class="glass-panel rounded-xl p-3 border-l-4 border-l-orange-400">
+          <h3 class="text-xs font-bold text-orange-300 uppercase tracking-wide flex items-center gap-1 mb-1"><i class="fa-solid fa-clock"></i> P/S 波到達時間</h3>
+          <div class="max-h-28 overflow-y-auto">
+            <table class="mini-table w-full text-xs">
+              <thead><tr class="text-slate-400"><th class="text-left">測站</th><th class="text-left">距離 (km)</th><th class="text-left">P (s)</th><th class="text-left">S (s)</th><th class="text-left">S-P (s)</th></tr></thead>
+              <tbody id="arrival-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Log Feed (compact) -->
+        <div class="glass-panel rounded-xl p-2.5 flex flex-col flex-shrink-0 h-28 overflow-hidden">
+          <div class="flex items-center justify-between pb-1 border-b border-slate-800 flex-shrink-0">
+            <div class="flex items-center gap-1.5"><i class="fa-solid fa-shield-cat text-red-400 text-xs"></i><h3 class="text-xs font-bold text-slate-200">即時事件紀錄</h3></div>
+            <button onclick="clearLogs()" class="text-[9px] text-slate-400 hover:text-slate-200 transition">清空</button>
+          </div>
+          <div id="alert-log" class="flex-1 overflow-y-auto pt-1 space-y-1 font-mono text-[11px] pr-0.5 min-h-0">
+            <div class="text-slate-500 text-[10px] italic">[系統初始化] 就緒</div>
+          </div>
+        </div>
+
+      </div><!-- end scrollable -->
+    </div>
+  </main>
+
+  <!-- Station Detail Modal -->
+  <div id="station-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-[2000] hidden flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-sm w-full p-4 shadow-2xl relative">
+      <button onclick="closeModal()" class="absolute top-3 right-3 text-slate-400 hover:text-white text-base"><i class="fa-solid fa-xmark"></i></button>
+      <div class="flex items-center gap-2.5 border-b border-slate-800 pb-2.5 mb-3">
+        <div id="modal-shindo-badge" class="px-2.5 py-1 rounded-lg text-base font-black shindo-0">0 級</div>
+        <div><h3 id="modal-locname" class="text-base font-bold text-white">測站名稱</h3><p id="modal-code" class="text-[10px] text-slate-400 font-mono">CODE</p></div>
+      </div>
+      <div class="space-y-2 text-xs">
+        <div class="flex justify-between py-1 border-b border-slate-800/60"><span class="text-slate-400">PGA</span><span id="modal-pga" class="font-mono font-bold text-cyan-400">0.000 gal</span></div>
+        <div class="flex justify-between py-1 border-b border-slate-800/60"><span class="text-slate-400">縣市</span><span id="modal-area" class="text-slate-200">--</span></div>
+        <div class="flex justify-between py-1 border-b border-slate-800/60"><span class="text-slate-400">經緯度</span><span id="modal-coords" class="font-mono text-slate-300">--, --</span></div>
+        <div class="flex justify-between py-1 border-b border-slate-800/60"><span class="text-slate-400">海拔 / 樓層</span><span id="modal-elev" class="text-slate-300">-- m</span></div>
+        <div class="flex justify-between py-1"><span class="text-slate-400">來源網路</span><span id="modal-network" class="font-mono text-cyan-300">--</span></div>
+      </div>
+      <div class="mt-4 pt-2.5 border-t border-slate-800 flex justify-end">
+        <button onclick="closeModal()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg transition">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ---------- Global State ----------
+    let eventSource = null;
+    let isConnected = false;
+    let audioEnabled = false;
+    let activeStationsData = {};
+    let messageCount = 0;
+    let map = null;
+    let markerCluster = null;
+    let pgaChart = null;
+    let audioCtx = null;
+    let lastAlertTime = 0;
+    let currentCwaEvents = [];
+
+    // Area name mapping
+    const areaNamesZH = {
+      "Taipei":"臺北市","NewTaipei":"新北市","Keelung":"基隆市","Taoyuan":"桃園市",
+      "Hsinchu":"新竹縣市","Miaoli":"苗栗縣","Taichung":"臺中市","Changhua":"彰化縣",
+      "Nantou":"南投縣","Yunlin":"雲林縣","Chiayi":"嘉義縣市","Tainan":"臺南市",
+      "Kaohsiung":"高雄市","Pingtung":"屏東縣","Ilan":"宜蘭縣","Hualien":"花蓮縣",
+      "Taitung":"臺東縣","Penghu":"澎湖縣","Kinmen":"金門縣","Matsu":"連江縣"
+    };
+
+    // ---------- Intensity helpers ----------
+    function calculateIntensity(pga) {
+      if (pga < 0.8) return { level:'0', name:'0 級', colorClass:'shindo-0', hex:'#3b82f6', desc:'無感' };
+      if (pga < 2.5) return { level:'1', name:'1 級', colorClass:'shindo-1', hex:'#06b6d4', desc:'微震' };
+      if (pga < 8.0) return { level:'2', name:'2 級', colorClass:'shindo-2', hex:'#10b981', desc:'輕震' };
+      if (pga < 25.0) return { level:'3', name:'3 級', colorClass:'shindo-3', hex:'#eab308', desc:'局部有感' };
+      if (pga < 80.0) return { level:'4', name:'4 級', colorClass:'shindo-4', hex:'#f97316', desc:'中震' };
+      if (pga < 140.0) return { level:'5L', name:'5 弱', colorClass:'shindo-5L', hex:'#ef4444', desc:'強震' };
+      if (pga < 250.0) return { level:'5H', name:'5 強', colorClass:'shindo-5H', hex:'#dc2626', desc:'劇震' };
+      if (pga < 440.0) return { level:'6L', name:'6 弱', colorClass:'shindo-6L', hex:'#b91c1c', desc:'烈震' };
+      if (pga < 800.0) return { level:'6H', name:'6 強', colorClass:'shindo-6H', hex:'#991b1b', desc:'極烈震' };
+      return { level:'7', name:'7 級', colorClass:'shindo-7', hex:'#a855f7', desc:'毀滅性強震' };
+    }
+
+    function pgaToShindoBadge(pga) {
+      const i = calculateIntensity(pga);
+      return `<span class="intensity-badge ${i.colorClass}">${i.name}</span>`;
+    }
+
+    // ---------- DOM ready ----------
+    window.addEventListener('DOMContentLoaded', () => {
+      initMap();
+      initChart();
+      startHzMonitor();
+      addLog("系統初始化完成。TREM 測站僅使用 [i] 欄位。");
+    });
+
+    // ---------- Map ----------
+    function initMap() {
+      map = L.map('map', { center: [23.8, 121.0], zoom: 7.5, zoomControl: false, attributionControl: false });
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 18, subdomains: 'abcd' }).addTo(map);
+      L.control.zoom({ position: 'topright' }).addTo(map);
+      markerCluster = L.markerClusterGroup({
+        chunkedLoading: true,
+        maxClusterRadius: 50,
+        disableClusteringAtZoom: 10,
+        iconCreateFunction: function(cluster) {
+          const count = cluster.getChildCount();
+          let color = '#3b82f6';
+          // 根据聚合内最高震度改变颜色 (简单处理)
+          return L.divIcon({ html: `<div style="background:${color};border-radius:50%;width:30px;height:30px;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#fff;border:2px solid #fff;">${count}</div>`, className: '', iconSize: [30,30] });
+        }
+      });
+      map.addLayer(markerCluster);
+    }
+
+    function resetMapView() { if(map) map.setView([23.8, 121.0], 7.5); }
+
+    // ---------- Chart ----------
+    function initChart() {
+      const canvas = document.getElementById('pgaChart');
+      if(!canvas) return;
+      const ctx = canvas.getContext('2d');
+      pgaChart = new Chart(ctx, {
+        type: 'line',
+        data: { labels: Array(60).fill(''), datasets: [{ label: 'Max PGA', data: Array(60).fill(0), borderColor: '#06b6d4', backgroundColor: 'rgba(6,182,212,0.1)', borderWidth: 2, fill: true, tension: 0.3, pointRadius: 0 }] },
+        options: { responsive: true, maintainAspectRatio: false, animation: false, scales: { x: { display: false }, y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: '#94a3b8', font: { size: 9 } } } }, plugins: { legend: { display: false } } }
+      });
+    }
+
+    function updateChart(pga) {
+      if(!pgaChart) return;
+      const data = pgaChart.data.datasets[0].data;
+      data.shift(); data.push(pga);
+      const maxVal = Math.max(...data);
+      pgaChart.data.datasets[0].borderColor = maxVal >= 25 ? '#ef4444' : (maxVal >= 2.5 ? '#eab308' : '#06b6d4');
+      pgaChart.data.datasets[0].backgroundColor = maxVal >= 25 ? 'rgba(239,68,68,0.2)' : (maxVal >= 2.5 ? 'rgba(234,179,8,0.2)' : 'rgba(6,182,212,0.1)');
+      pgaChart.update('none');
+    }
+
+    // ---------- Logging ----------
+    function addLog(msg, type='info') {
+      const container = document.getElementById('alert-log');
+      if(!container) return;
+      const time = new Date().toLocaleTimeString();
+      const colors = { info:'text-slate-300', error:'text-red-400 font-bold', warn:'text-yellow-400 font-bold', quake:'text-cyan-400 font-bold', cwa:'text-amber-400 font-bold' };
+      const div = document.createElement('div');
+      div.className = `py-0.5 border-b border-slate-800/40 ${colors[type] || colors.info}`;
+      div.innerHTML = `<span class="text-slate-500 mr-1">[${time}]</span>${msg}`;
+      container.insertBefore(div, container.firstChild);
+      while(container.children.length > 40) container.removeChild(container.lastChild);
+    }
+    function clearLogs() { const c=document.getElementById('alert-log'); if(c) c.innerHTML=''; }
+
+    // ---------- Audio ----------
+    function toggleAudio() {
+      audioEnabled = !audioEnabled;
+      document.getElementById('audio-icon').className = audioEnabled ? 'fa-solid fa-volume-high text-cyan-400' : 'fa-solid fa-volume-xmark text-slate-400';
+      document.getElementById('audio-text').innerText = audioEnabled ? '警報: 開' : '警報: 關';
+      if(audioEnabled && !audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+      addLog(audioEnabled ? '強震音效已開啟' : '強震音效已關閉');
+    }
+
+    function triggerSoundAlert(pga, loc) {
+      const now = Date.now();
+      if(now - lastAlertTime < 3000) return;
+      lastAlertTime = now;
+      addLog(`🚨 強震警報: ${loc} 震度 ${calculateIntensity(pga).name} (${pga.toFixed(2)} gal)`, 'quake');
+      if(!audioCtx) return;
+      try {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(880, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(440, audioCtx.currentTime + 0.3);
+        gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.3);
+      } catch(e) {}
+    }
+
+    // ---------- SSE ----------
+    function toggleConnection() {
+      if(isConnected) { disconnectSSE(); return; }
+      const url = document.getElementById('sse-url-input').value.trim();
+      if(!url) { addLog('請輸入有效的 SSE 網址', 'error'); return; }
+      connectSSE(url);
+    }
+    function setQuickUrl(url) { document.getElementById('sse-url-input').value = url; }
+
+    function updateConnectionBadge(status, text) {
+      const badge = document.getElementById('conn-status-badge');
+      if(!badge) return;
+      const map = {
+        connected: 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400',
+        connecting: 'bg-amber-500/20 border-amber-500/40 text-amber-400',
+        disconnected: 'bg-slate-800 border-slate-700 text-slate-400'
+      };
+      const dot = { connected: 'bg-emerald-400 animate-ping', connecting: 'bg-amber-400 animate-pulse', disconnected: 'bg-slate-500' };
+      badge.className = `inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-sans text-[11px] ${map[status] || map.disconnected}`;
+      badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dot[status] || dot.disconnected}"></span> ${text}`;
+    }
+
+    function connectSSE(url) {
+      disconnectSSE();
+      updateConnectionBadge('connecting', '連線中...');
+      addLog(`嘗試連接 SSE: ${url}`);
+      try {
+        eventSource = new EventSource(url);
+        eventSource.onopen = () => { isConnected = true; updateConnectionBadge('connected', '已連線'); addLog('SSE 連線成功'); 
+          document.getElementById('btn-connect').innerHTML = '<i class="fa-solid fa-plug-circle-xmark"></i> 斷開連線';
+          document.getElementById('btn-connect').classList.replace('bg-cyan-600','bg-red-600');
+          document.getElementById('btn-connect').classList.replace('hover:bg-cyan-500','hover:bg-red-500');
+        };
+        eventSource.addEventListener('earthquake_update', (e) => { try { processEarthquakePayload(JSON.parse(e.data)); } catch(err) { console.error(err); } });
+        eventSource.onerror = () => { updateConnectionBadge('disconnected', '連線異常'); addLog('SSE 連線中斷', 'error'); };
+      } catch(err) { addLog(`連線失敗: ${err.message}`, 'error'); updateConnectionBadge('disconnected', '連線失敗'); }
+    }
+
+    function disconnectSSE() {
+      if(eventSource) { eventSource.close(); eventSource = null; }
+      isConnected = false;
+      updateConnectionBadge('disconnected', '未連線');
+      const btn = document.getElementById('btn-connect');
+      btn.innerHTML = '<i class="fa-solid fa-bolt"></i> 啟動連線';
+      btn.classList.replace('bg-red-600','bg-cyan-600');
+      btn.classList.replace('hover:bg-red-500','hover:bg-cyan-500');
+    }
+
+    function formatIsoTime(iso) {
+      if(!iso) return '--:--:--';
+      try { const d = new Date(iso); return d.toLocaleTimeString('zh-TW', { hour12: false }) + '.' + d.getMilliseconds().toString().padStart(3,'0'); } catch(e) { return iso; }
+    }
+
+    // ---------- Data Processor (complete) ----------
+    function processEarthquakePayload(data) {
+      messageCount++;
+      document.getElementById('last-update-time').innerText = data.update_time ? formatIsoTime(data.update_time) : new Date().toLocaleTimeString();
+      if(data.source_time) {
+        document.getElementById('src-time-palert').innerText = formatIsoTime(data.source_time.palert);
+        document.getElementById('src-time-trem').innerText = formatIsoTime(data.source_time.trem);
+        document.getElementById('src-time-cwa').innerText = formatIsoTime(data.source_time.cwa);
+      }
+      if(data.station_count) {
+        const pTotal = data.station_count.palert || 0, pMatched = data.station_count.palert_matched || pTotal;
+        const tTotal = data.station_count.trem || 0, tMatched = data.station_count.trem_matched || tTotal;
+        document.getElementById('metric-network-breakdown').innerText = `Palert: ${pMatched}/${pTotal} | TREM: ${tMatched}/${tTotal}`;
+      }
+
+      // 1. Build stations map
+      const newStations = {};
+      if(data.stations) {
+        if(data.stations.palert) {
+          Object.entries(data.stations.palert).forEach(([code, st]) => {
+            const pga = typeof st.pga === 'number' ? st.pga : (parseFloat(st.pga) || 0);
+            newStations[`palert_${code}`] = { ...st, pga, code, source: 'Palert', network: st.network || 'TW' };
+          });
+        }
+        if(data.stations.trem) {
+          Object.entries(data.stations.trem).forEach(([code, st]) => {
+            const pga = (st && typeof st.i === 'number') ? st.i : (parseFloat(st?.i) || 0);
+            newStations[`trem_${code}`] = { ...st, pga, code, source: 'TREM', network: st.network || 'TREM' };
+          });
+        }
+      }
+      activeStationsData = newStations;
+      const stationList = Object.values(newStations);
+      document.getElementById('metric-active-stations').innerText = stationList.length;
+
+      // 2. Max PGA and triggered count
+      let maxSt = stationList[0] || { pga:0 };
+      let triggeredCount = 0;
+      stationList.forEach(st => { if(st.pga > maxSt.pga) maxSt = st; if(st.pga >= 0.8) triggeredCount++; });
+      document.getElementById('metric-max-pga-loc').innerText = maxSt.locname || maxSt.code || '--';
+      document.getElementById('metric-max-pga-val').innerText = maxSt.pga ? maxSt.pga.toFixed(4) : '0.00';
+      document.getElementById('metric-max-pga-code').innerText = maxSt.code ? `${maxSt.code} (${areaNamesZH[maxSt.area] || maxSt.area || ''})` : '---';
+      document.getElementById('metric-triggered-count').innerText = triggeredCount;
+
+      const intensity = calculateIntensity(maxSt.pga || 0);
+      const shindoBadge = document.getElementById('metric-max-shindo');
+      shindoBadge.innerText = intensity.name;
+      shindoBadge.className = `px-2 py-0.5 rounded text-xs font-black ${intensity.colorClass}`;
+      document.getElementById('metric-max-shindo-desc').innerText = intensity.desc;
+
+      if(maxSt.pga >= 8.0 && audioEnabled) triggerSoundAlert(maxSt.pga, maxSt.locname || maxSt.code);
+
+      // 3. Update map (cluster)
+      updateMapMarkers();
+
+      // 4. Update chart
+      updateChart(maxSt.pga || 0);
+
+      // 5. Extract calculated data
+      const calc = data.calculated || {};
+
+      // 5a. Epicenter
+      const ep = calc.epicenter || {};
+      document.getElementById('epi-lon').innerText = ep.lon != null ? ep.lon.toFixed(4) : '--';
+      document.getElementById('epi-lat').innerText = ep.lat != null ? ep.lat.toFixed(4) : '--';
+      document.getElementById('epi-depth').innerText = ep.depth_km != null ? ep.depth_km + ' km' : '--';
+      document.getElementById('epi-mag').innerText = calc.magnitude ? calc.magnitude.toFixed(1) : '--';
+      // Origin time: try from CWA reports
+      let originTime = '--';
+      const cwaReports = [...(data.cwa?.significant || []), ...(data.cwa?.local || [])];
+      if(cwaReports.length) {
+        cwaReports.sort((a,b) => new Date(b.IssueTime) - new Date(a.IssueTime));
+        if(cwaReports[0].OriginTime) originTime = new Date(cwaReports[0].OriginTime).toLocaleString('zh-TW', { hour12: false });
+      }
+      document.getElementById('epi-origin').innerText = originTime;
+      document.getElementById('epi-stations').innerText = ep.station_used ?? '--';
+
+      // 5b. Wavefront & Blind
+      const wf = calc.wavefront || {};
+      document.getElementById('wf-p').innerText = wf.p_radius_km != null ? wf.p_radius_km.toFixed(1) + ' km' : '--';
+      document.getElementById('wf-s').innerText = wf.s_radius_km != null ? wf.s_radius_km.toFixed(1) + ' km' : '--';
+      const blind = calc.blind_zone || {};
+      document.getElementById('wf-blind').innerText = blind.radius_km != null ? blind.radius_km.toFixed(1) + ' km' : '--';
+
+      // 5c. County Max
+      const countyMax = calc.county_max || {};
+      const cmBody = document.getElementById('county-max-body');
+      cmBody.innerHTML = '';
+      Object.keys(countyMax).sort().forEach(c => {
+        const info = countyMax[c];
+        if(!info || info.value === undefined) return;
+        const badge = pgaToShindoBadge(info.value); // use value to recompute intensity
+        cmBody.innerHTML += `<tr><td>${c}</td><td>${badge}</td><td>${info.station || '--'}</td></tr>`;
+      });
+
+      // 5d. County Forecast
+      const forecast = calc.county_forecast || {};
+      const fBody = document.getElementById('county-forecast-body');
+      fBody.innerHTML = '';
+      Object.keys(forecast).sort().forEach(c => {
+        const info = forecast[c];
+        if(!info) return;
+        const badge = pgaToShindoBadge(info.pga_gal || 0);
+        fBody.innerHTML += `<tr><td>${c}</td><td>${badge}</td><td>${info.pga_gal != null ? info.pga_gal.toFixed(1) : '--'}</td><td>${info.distance_km != null ? info.distance_km.toFixed(1) : '--'}</td></tr>`;
+      });
+
+      // 5e. Triggered/Watching Stations
+      const triggeredStations = calc.triggered_stations || [];
+      const watchingStations = calc.watching_stations || [];
+      const allTriggered = [...triggeredStations, ...watchingStations];
+      const uniqueTriggered = new Map();
+      allTriggered.forEach(s => { if(!uniqueTriggered.has(s.id) || s.status === 'triggered') uniqueTriggered.set(s.id, s); });
+      const tBody = document.getElementById('triggered-station-body');
+      tBody.innerHTML = '';
+      uniqueTriggered.forEach(s => {
+        const val = s.intensity_value != null ? s.intensity_value : (s.pga_gal || 0);
+        const badge = pgaToShindoBadge(val);
+        tBody.innerHTML += `<tr><td>${s.id}</td><td>${badge}</td><td>${s.source || '--'}</td><td>${s.status || '--'}</td></tr>`;
+      });
+
+      // 5f. P/S Arrivals
+      const arrivals = calc.station_arrivals || [];
+      const aBody = document.getElementById('arrival-body');
+      aBody.innerHTML = '';
+      arrivals.forEach(a => {
+        aBody.innerHTML += `<tr><td>${a.id}</td><td>${a.distance_km != null ? a.distance_km.toFixed(1) : '--'}</td><td>${a.p_arrival_sec != null ? a.p_arrival_sec.toFixed(1) : '--'}</td><td>${a.s_arrival_sec != null ? a.s_arrival_sec.toFixed(1) : '--'}</td><td>${a.s_p_sec != null ? a.s_p_sec.toFixed(1) : '--'}</td></tr>`;
+      });
+
+      // 5g. CWA Reports
+      const reports = [...(data.cwa?.significant || []), ...(data.cwa?.local || [])];
+      reports.sort((a,b) => new Date(b.IssueTime) - new Date(a.IssueTime));
+      currentCwaEvents = reports;
+      const cwaContainer = document.getElementById('cwa-reports');
+      cwaContainer.innerHTML = '';
+      if(reports.length === 0) {
+        cwaContainer.innerHTML = '<div class="text-slate-500 text-[10px] italic">無新報告</div>';
+      } else {
+        reports.slice(0, 5).forEach(r => {
+          const time = r.IssueTime ? new Date(r.IssueTime).toLocaleString('zh-TW', { hour12: false }) : '--';
+          const mag = r.MagnitudeValue ? `M${r.MagnitudeValue}` : '';
+          const loc = r.Location || '--';
+          const content = r.ReportContent || '';
+          const div = document.createElement('div');
+          div.className = 'bg-slate-800/40 p-1.5 rounded border-l-2 border-amber-400 text-xs';
+          div.innerHTML = `<div class="text-[10px] text-slate-400">${time} ${mag}</div><div class="text-slate-200">${content}</div><div class="text-[10px] text-slate-500 truncate">${loc}</div>`;
+          cwaContainer.appendChild(div);
+        });
+        document.getElementById('cwa-report-badge').innerText = `${reports.length} 筆`;
+        document.getElementById('cwa-report-badge').className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono border border-amber-500/30 font-bold';
+      }
+    }
+
+    // ---------- Map Markers with Cluster ----------
+    function updateMapMarkers() {
+      if(!markerCluster) return;
+      markerCluster.clearLayers();
+
+      const onlyActive = document.getElementById('chk-only-active').checked;
+      const searchTerm = document.getElementById('map-search-input').value.toLowerCase().trim();
+
+      Object.values(activeStationsData).forEach(st => {
+        if(!st.lat || !st.lon) return;
+        if(onlyActive && st.pga < 0.8) return;
+        if(searchTerm) {
+          const locMatch = st.locname && st.locname.toLowerCase().includes(searchTerm);
+          const areaMatch = st.area && st.area.toLowerCase().includes(searchTerm);
+          const codeMatch = st.code && st.code.toLowerCase().includes(searchTerm);
+          const areaZH = areaNamesZH[st.area] && areaNamesZH[st.area].includes(searchTerm);
+          if(!locMatch && !areaMatch && !codeMatch && !areaZH) return;
+        }
+
+        const intensity = calculateIntensity(st.pga || 0);
+        const radius = Math.max(4, Math.min(16, Math.sqrt(st.pga * 8) + 3));
+        const icon = L.divIcon({
+          className: '',
+          html: `<div style="background-color:${intensity.hex};width:${radius*2}px;height:${radius*2}px;border-radius:50%;border:1.5px solid rgba(255,255,255,0.6);box-shadow:0 0 6px ${intensity.hex};"></div>`,
+          iconSize: [radius*2, radius*2],
+          iconAnchor: [radius, radius]
+        });
+        const marker = L.marker([st.lat, st.lon], { icon });
+        marker.bindTooltip(`
+          <div class="text-xs"><b>${st.locname || st.code}</b> ${intensity.name}<br>${st.pga.toFixed(3)} gal</div>
+        `, { direction: 'top', offset: [0, -4], opacity: 0.9 });
+        marker.on('click', () => openModal(st));
+        markerCluster.addLayer(marker);
+      });
+    }
+
+    function filterStations() { updateMapMarkers(); }
+
+    // ---------- Modal ----------
+    function openModal(st) {
+      const modal = document.getElementById('station-modal');
+      const intensity = calculateIntensity(st.pga || 0);
+      document.getElementById('modal-locname').innerText = st.locname || st.code;
+      document.getElementById('modal-code').innerText = `ID: ${st.code}`;
+      document.getElementById('modal-pga').innerText = `${(st.pga || 0).toFixed(5)} gal`;
+      document.getElementById('modal-area').innerText = `${areaNamesZH[st.area] || st.area || '未標註'}`;
+      document.getElementById('modal-coords').innerText = `${st.lat}, ${st.lon}`;
+      document.getElementById('modal-elev').innerText = st.elev != null ? `${st.elev} m` : '-- m';
+      document.getElementById('modal-network').innerText = `${st.source} (${st.network || 'TW'})`;
+      const badge = document.getElementById('modal-shindo-badge');
+      badge.innerText = `${intensity.name} (${intensity.desc})`;
+      badge.className = `px-2.5 py-1 rounded-lg text-sm font-black ${intensity.colorClass}`;
+      modal.classList.remove('hidden');
+    }
+    function closeModal() { document.getElementById('station-modal').classList.add('hidden'); }
+
+    // Hz monitor
+    function startHzMonitor() {
+      setInterval(() => {
+        const hz = messageCount;
+        messageCount = 0;
+        document.getElementById('hz-indicator').innerText = hz.toFixed(1) + ' Hz';
+      }, 1000);
+    }
+  </script>
+</body>
+</html>
